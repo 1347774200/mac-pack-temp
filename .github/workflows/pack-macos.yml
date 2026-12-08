@@ -1,0 +1,92 @@
+name: Sign & Build Apple Silicon + Intel DMGs
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version"
+        required: false
+        default: "1.2.0"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  pack-macos:
+    name: Build & Sign macOS DMGs (arm64 + x64)
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Checkout encrypted relay bundle
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 & cryptography
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Decrypt osx-arm64 and osx-x64 payloads
+        env:
+          PACK_KEY: ${{ secrets.PACK_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PACK_KEY:-}" ]; then
+            echo "::error::Missing repository secret PACK_KEY! Add PACK_KEY in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          python3 -m pip install --quiet cryptography Pillow
+          python3 tools/decrypt_payloads.py
+
+      - name: Fetch static macOS FFmpeg & FFprobe (arm64 + x64)
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ffmpeg-osx-arm64" "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o "${RUNNER_TEMP}/ff-arm64.zip"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip" -o "${RUNNER_TEMP}/fp-arm64.zip"
+          unzip -q -o "${RUNNER_TEMP}/ff-arm64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-arm64"
+          unzip -q -o "${RUNNER_TEMP}/fp-arm64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-arm64"
+          chmod +x "${RUNNER_TEMP}/ffmpeg-osx-arm64/ffmpeg" "${RUNNER_TEMP}/ffmpeg-osx-arm64/ffprobe"
+
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip" -o "${RUNNER_TEMP}/ff-x64.zip"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip" -o "${RUNNER_TEMP}/fp-x64.zip"
+          unzip -q -o "${RUNNER_TEMP}/ff-x64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          unzip -q -o "${RUNNER_TEMP}/fp-x64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          chmod +x "${RUNNER_TEMP}/ffmpeg-osx-x64/ffmpeg" "${RUNNER_TEMP}/ffmpeg-osx-x64/ffprobe"
+
+      - name: Assemble & Sign Apple Silicon + Intel DMGs
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.version || '1.2.0' }}"
+          python3 tools/make-macos-icns.py
+          for RID in osx-arm64 osx-x64; do
+            python3 tools/package-macos.py \
+              --rid "${RID}" \
+              --version "${VER}" \
+              --publish-dir "${RUNNER_TEMP}/unpacked/${RID}" \
+              --ffmpeg-dir "${RUNNER_TEMP}/ffmpeg-${RID}" \
+              --output-dir "dist/macos"
+            codesign --verify --deep --strict --verbose=2 "dist/macos/${RID}/CueWrie.app"
+          done
+
+      - name: Run Native macOS 15 Kernel Self-Test (9 Subsystems)
+        env:
+          CUEWRIE_PROFILE_DIR: ${{ runner.temp }}/CuePointsCN-selftest-profile
+        run: |
+          set -euo pipefail
+          mkdir -p "${CUEWRIE_PROFILE_DIR}"
+          "dist/macos/osx-x64/CueWrie.app/Contents/MacOS/CueWrie" --mac-platform-selftest "dist/macos/selftest-osx-x64.txt"
+          cat "dist/macos/selftest-osx-x64.txt"
+          grep -q "PASS = true" "dist/macos/selftest-osx-x64.txt"
+
+      - name: Upload Signed macOS DMGs & SHA256
+        uses: actions/upload-artifact@v4
+        with:
+          name: CueWrie-macOS-DMGs
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.dmg.sha256
+            dist/macos/selftest-osx-x64.txt

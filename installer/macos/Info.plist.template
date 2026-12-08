@@ -1,0 +1,117 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>zh_CN</string>
+        <string>en</string>
+    </array>
+    <key>CFBundleName</key>
+    <string>CueWrie</string>
+    <key>CFBundleDisplayName</key>
+    <string>CueWrie</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.cuewrie.app</string>
+    <key>CFBundleVersion</key>
+    <string>{{APP_BUILD_VERSION}}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{{APP_VERSION}}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleSignature</key>
+    <string>????</string>
+    <key>CFBundleExecutable</key>
+    <string>CueWrie</string>
+    <key>CFBundleIconFile</key>
+    <string>CueWrie</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>{{MIN_MACOS_VERSION}}</string>
+    <key>LSArchitecturePriority</key>
+    <array>
+        <string>{{ARCH_PRIORITY}}</string>
+    </array>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.video</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>NSSupportsAutomaticGraphicsSwitching</key>
+    <true/>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 CueWrie. All rights reserved.</string>
+
+    <!-- 工程文件关联：.cuewrie / .cpc / .cptsp -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>CueWrie Project</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeIconFile</key>
+            <string>Document</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>cuewrie</string>
+                <string>cpc</string>
+                <string>cptsp</string>
+            </array>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.cuewrie.project</string>
+            </array>
+        </dict>
+    </array>
+
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.cuewrie.project</string>
+            <key>UTTypeDescription</key>
+            <string>CueWrie Show Project</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+                <string>public.content</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>cuewrie</string>
+                    <string>cpc</string>
+                    <string>cptsp</string>
+                </array>
+            </dict>
+        </dict>
+    </array>
+
+    <!-- 一键登录协议回调：cuewrie://login?t=... -->
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key>
+            <string>com.cuewrie.url.login</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>CFBundleURLSchemes</key>
+            <array>
+                <string>cuewrie</string>
+            </array>
+        </dict>
+    </array>
+
+    <!-- macOS TCC 隐私权限声明 -->
+    <key>NSMicrophoneUsageDescription</key>
+    <string>CueWrie 需要访问麦克风或声卡音频输入通道，以接收外部 LTC 纵向时间码及录制现场排练音频。</string>
+    <key>NSCameraUsageDescription</key>
+    <string>CueWrie 需要访问摄像头或视频采集卡（AVFoundation），以进行现场排练画面预览与时间线同步录制。</string>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>CueWrie 需要访问本地局域网，以收发 OSC、Art-Net 时间码、RTP-MIDI、NDI 视频流及推送 grandMA2 / grandMA3 控台数据。</string>
+</dict>
+</plist>
