@@ -1,0 +1,184 @@
+name: Sign & Build Apple Silicon + Intel DMGs
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version"
+        required: false
+        default: "1.0.0"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  pack-macos:
+    name: Build & Sign macOS DMGs (arm64 + x64)
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - name: Checkout encrypted relay bundle
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.11 & cryptography
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Decrypt osx-arm64 and osx-x64 payloads
+        env:
+          PACK_KEY: ${{ secrets.PACK_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PACK_KEY:-}" ]; then
+            echo "::error::Missing repository secret PACK_KEY! Add PACK_KEY in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          python3 -m pip install --quiet cryptography Pillow
+          python3 tools/decrypt_payloads.py
+
+      - name: Fetch static macOS FFmpeg & FFprobe (arm64 + x64)
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/ffmpeg-osx-arm64" "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffmpeg.zip" -o "${RUNNER_TEMP}/ff-arm64.zip"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/arm64/release/ffprobe.zip" -o "${RUNNER_TEMP}/fp-arm64.zip"
+          unzip -q -o "${RUNNER_TEMP}/ff-arm64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-arm64"
+          unzip -q -o "${RUNNER_TEMP}/fp-arm64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-arm64"
+          chmod +x "${RUNNER_TEMP}/ffmpeg-osx-arm64/ffmpeg" "${RUNNER_TEMP}/ffmpeg-osx-arm64/ffprobe"
+
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffmpeg.zip" -o "${RUNNER_TEMP}/ff-x64.zip"
+          curl -fsSL --retry 3 "https://ffmpeg.martin-riedl.de/redirect/latest/macos/amd64/release/ffprobe.zip" -o "${RUNNER_TEMP}/fp-x64.zip"
+          unzip -q -o "${RUNNER_TEMP}/ff-x64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          unzip -q -o "${RUNNER_TEMP}/fp-x64.zip" -d "${RUNNER_TEMP}/ffmpeg-osx-x64"
+          chmod +x "${RUNNER_TEMP}/ffmpeg-osx-x64/ffmpeg" "${RUNNER_TEMP}/ffmpeg-osx-x64/ffprobe"
+
+      - name: Assemble & Sign Apple Silicon + Intel DMGs
+        run: |
+          set -euo pipefail
+          VER="${{ inputs.version || '1.0.0' }}"
+          python3 tools/make-macos-icns.py
+          for RID in osx-arm64 osx-x64; do
+            python3 tools/package-macos.py \
+              --rid "${RID}" \
+              --version "${VER}" \
+              --publish-dir "${RUNNER_TEMP}/unpacked/${RID}" \
+              --ffmpeg-dir "${RUNNER_TEMP}/ffmpeg-${RID}" \
+              --out-dir "dist/macos" \
+              --dmg
+            codesign --verify --deep --strict --verbose=2 "dist/macos/${RID}/CueWire.app"
+          done
+
+      - name: Run Native macOS 15 Kernel Self-Test (9 Subsystems)
+        env:
+          CUEWIRE_PROFILE_DIR: ${{ runner.temp }}/CuePointsCN-selftest-profile
+        run: |
+          set -euo pipefail
+          mkdir -p "${CUEWIRE_PROFILE_DIR}"
+          "dist/macos/osx-x64/CueWire.app/Contents/MacOS/CueWire" --mac-platform-selftest "dist/macos/selftest-osx-x64.txt"
+          cat "dist/macos/selftest-osx-x64.txt"
+          grep -q "PASS = true" "dist/macos/selftest-osx-x64.txt"
+
+      - name: Upload Signed macOS DMGs & SHA256
+        uses: actions/upload-artifact@v4
+        with:
+          name: CueWire-macOS-DMGs
+          if-no-files-found: error
+          retention-days: 7
+          path: |
+            dist/macos/*.dmg
+            dist/macos/*.dmg.sha256
+            dist/macos/selftest-osx-x64.txt
+
+      - name: Sync Signed macOS DMGs Directly to Cloudflare R2 (Optional)
+        env:
+          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
+          R2_BUCKET: ${{ secrets.R2_BUCKET }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_PREFIX: ${{ secrets.R2_PREFIX }}
+          VER: ${{ inputs.version || '1.0.0' }}
+          GH_RUN_ID: ${{ github.run_id }}
+          GH_RUN_NUMBER: ${{ github.run_number }}
+          GH_SHA: ${{ github.sha }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -z "${R2_ENDPOINT:-}" ] || [ -z "${R2_BUCKET:-}" ] || [ -z "${R2_ACCESS_KEY_ID:-}" ] || [ -z "${R2_SECRET_ACCESS_KEY:-}" ]; then
+            echo "::notice::R2 secrets not configured; skipped direct R2 sync (DMGs are still available in GitHub Artifacts)."
+            exit 0
+          fi
+          python3 -m pip install --quiet boto3
+          python3 - <<'PY'
+          import datetime, hashlib, json, os
+          from pathlib import Path
+          import boto3
+          from botocore.client import Config
+
+          ver = os.environ["VER"].strip()
+          run_id = os.environ["GH_RUN_ID"].strip()
+          run_number = os.environ["GH_RUN_NUMBER"].strip()
+          commit_sha = os.environ["GH_SHA"].strip()[:12]
+          repo = os.environ["GH_REPO"].strip()
+          bucket = os.environ["R2_BUCKET"].strip()
+          prefix = (os.environ.get("R2_PREFIX") or "releases").strip("/")
+          endpoint = os.environ["R2_ENDPOINT"].strip().rstrip("/")
+
+          s3 = boto3.client(
+              "s3",
+              endpoint_url=endpoint,
+              aws_access_key_id=os.environ["R2_ACCESS_KEY_ID"].strip(),
+              aws_secret_access_key=os.environ["R2_SECRET_ACCESS_KEY"].strip(),
+              region_name="auto",
+              config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
+          )
+
+          items = []
+          for rid in ("osx-arm64", "osx-x64"):
+              dmg = Path("dist/macos") / f"CueWire-{ver}-{rid}.dmg"
+              if not dmg.is_file():
+                  raise SystemExit(f"Missing DMG for R2 sync: {dmg}")
+              h = hashlib.sha256()
+              with dmg.open("rb") as fh:
+                  for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                      h.update(chunk)
+              sha_hex = h.hexdigest()
+              size_bytes = dmg.stat().st_size
+              stage_key = f"{prefix}/staging/mac/{run_id}/{dmg.name}" if prefix else f"staging/mac/{run_id}/{dmg.name}"
+              print(f"Uploading {dmg.name} ({size_bytes / 1048576:.1f} MB) -> r2://{bucket}/{stage_key}")
+              s3.upload_file(
+                  str(dmg),
+                  bucket,
+                  stage_key,
+                  ExtraArgs={"ContentType": "application/x-apple-diskimage"},
+              )
+              items.append({
+                  "platform": rid,
+                  "filename": dmg.name,
+                  "key": stage_key,
+                  "size_bytes": size_bytes,
+                  "sha256": sha_hex,
+                  "signature_status": "adhoc",
+              })
+
+          manifest = {
+              "version": ver,
+              "run_id": run_id,
+              "run_number": run_number,
+              "commit_sha": commit_sha,
+              "repository": repo,
+              "built_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+              "items": items,
+          }
+          latest_key = f"{prefix}/staging/mac-latest.json" if prefix else "staging/mac-latest.json"
+          s3.put_object(
+              Bucket=bucket,
+              Key=latest_key,
+              Body=json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8"),
+              ContentType="application/json; charset=utf-8",
+              CacheControl="no-store",
+          )
+          print(f"R2 sync complete: r2://{bucket}/{latest_key} (run #{run_number}, sha={commit_sha})")
+          PY
